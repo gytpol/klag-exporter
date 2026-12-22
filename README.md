@@ -24,7 +24,7 @@ A high-performance Apache Kafka® consumer group lag exporter written in Rust. C
 - **Flexible Filtering** — Regex-based whitelist/blacklist for consumer groups and topics
 - **Configurable Granularity** — Topic-level (reduced cardinality) or partition-level metrics
 - **Custom Labels** — Add environment, datacenter, or any custom labels to all metrics
-- **Full Authentication Support** — SASL/PLAIN, SASL/SCRAM, SSL/TLS, and Kerberos via librdkafka
+- **Full Authentication Support** — SASL/PLAIN, SASL/SCRAM, SSL/TLS, and Kerberos via librdkafka, plus AWS MSK IAM
 - **Production Ready** — Health (`/health`) and readiness (`/ready`) endpoints for Kubernetes deployments
 - **High Availability** — Optional Kubernetes leader election for active-passive failover (see [HA Guide](docs/high-availability.md))
 - **Resource Efficient** — Written in Rust with async/await, minimal memory footprint, and bounded concurrency
@@ -296,6 +296,33 @@ topic_blacklist = ["__.*"]  # Exclude internal topics
 environment = "production"
 datacenter = "us-east-1"
 ```
+
+### AWS MSK with IAM Authentication
+
+For an MSK cluster with IAM access control, add a `msk_iam` table and use the
+IAM bootstrap brokers (port 9098):
+
+```toml
+[[clusters]]
+name = "msk"
+bootstrap_servers = "b-1.mycluster.abc123.c2.kafka.us-east-1.amazonaws.com:9098"
+
+[clusters.msk_iam]
+region = "us-east-1"  # optional; defaults to AWS_REGION / AWS_DEFAULT_REGION
+```
+
+klag-exporter signs SASL/OAUTHBEARER tokens with credentials from the default
+AWS chain (IRSA / EKS Pod Identity, instance profile, environment variables),
+hands them to every Kafka client it creates, and refreshes them before they
+expire. `security.protocol` and `sasl.mechanism` are set for you.
+
+The role needs `kafka-cluster:Connect` and `kafka-cluster:DescribeCluster` on
+the cluster, `kafka-cluster:DescribeTopic` and
+`kafka-cluster:DescribeTopicDynamicConfiguration` on the topics, and
+`kafka-cluster:DescribeGroup` on the consumer groups. With
+`timestamp_sampling.mode = "message"` it also needs `kafka-cluster:ReadData`
+on the topics, plus `kafka-cluster:AlterGroup` / `DescribeGroup` on the
+exporter's internal `klag-exporter-ts-internal-*` group.
 
 ### Environment Variable Substitution
 

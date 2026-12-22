@@ -255,6 +255,34 @@ pub struct ClusterConfig {
     pub consumer_properties: HashMap<String, String>,
     #[serde(default)]
     pub labels: HashMap<String, String>,
+    /// Authenticate to AWS MSK with IAM (SASL/OAUTHBEARER, SigV4-signed
+    /// tokens from the default AWS credential chain). Off when absent.
+    #[serde(default)]
+    pub msk_iam: Option<MskIamConfig>,
+}
+
+/// `[clusters.msk_iam]`: AWS MSK IAM authentication.
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct MskIamConfig {
+    /// AWS region of the cluster. Falls back to `AWS_REGION`, then
+    /// `AWS_DEFAULT_REGION`.
+    #[serde(default)]
+    pub region: Option<String>,
+}
+
+impl MskIamConfig {
+    /// The configured region, or the one from the environment.
+    pub fn resolved_region(&self) -> Option<String> {
+        self.region
+            .clone()
+            .filter(|r| !r.is_empty())
+            .or_else(|| std::env::var("AWS_REGION").ok().filter(|r| !r.is_empty()))
+            .or_else(|| {
+                std::env::var("AWS_DEFAULT_REGION")
+                    .ok()
+                    .filter(|r| !r.is_empty())
+            })
+    }
 }
 
 const fn default_poll_interval() -> Duration {
@@ -619,8 +647,41 @@ impl ClusterConfig {
             )));
         }
 
+        if let Some(msk_iam) = &self.msk_iam {
+            if msk_iam.resolved_region().is_none() {
+                return Err(KlagError::Config(format!(
+                    "Cluster '{}': msk_iam needs a region (set msk_iam.region or AWS_REGION)",
+                    self.name
+                )));
+            }
+        }
+
         self.compile_filters()?;
         Ok(())
+    }
+
+    /// Apply this cluster's authentication settings to a librdkafka config,
+    /// before `consumer_properties` (which can still override them), and
+    /// return the MSK IAM authenticator to register created clients with.
+    pub fn apply_auth(
+        &self,
+        client_config: &mut rdkafka::ClientConfig,
+        msk_iam: Option<&std::sync::Arc<crate::kafka::msk_iam::MskIamAuth>>,
+    ) {
+        if msk_iam.is_some() {
+            client_config.set("security.protocol", "SASL_SSL");
+            client_config.set("sasl.mechanism", "OAUTHBEARER");
+        }
+    }
+
+    /// Build the MSK IAM authenticator for this cluster, if enabled.
+    pub fn msk_iam_auth(&self) -> Option<std::sync::Arc<crate::kafka::msk_iam::MskIamAuth>> {
+        self.msk_iam.as_ref().map(|m| {
+            crate::kafka::msk_iam::MskIamAuth::new(
+                &self.name,
+                m.resolved_region().unwrap_or_default(),
+            )
+        })
     }
 
     pub fn compile_filters(&self) -> Result<CompiledFilters> {
@@ -705,6 +766,52 @@ bootstrap_servers = "localhost:9092"
         assert_eq!(config.exporter.http_port, 8000);
         assert_eq!(config.clusters.len(), 1);
         assert_eq!(config.clusters[0].name, "test");
+    }
+
+    #[test]
+    fn test_msk_iam_config() {
+        let config_content = r#"
+[exporter]
+poll_interval = "30s"
+
+[[clusters]]
+name = "msk"
+bootstrap_servers = "b-1.example.kafka.us-east-2.amazonaws.com:9098"
+
+[clusters.msk_iam]
+region = "us-east-2"
+
+[[clusters]]
+name = "plain"
+bootstrap_servers = "localhost:9092"
+"#;
+
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(config_content.as_bytes()).unwrap();
+
+        let config = Config::load(Some(file.path().to_str().unwrap())).unwrap();
+        let msk_iam = config.clusters[0].msk_iam.as_ref().expect("msk_iam parsed");
+        assert_eq!(msk_iam.resolved_region().as_deref(), Some("us-east-2"));
+        assert!(config.clusters[1].msk_iam.is_none());
+    }
+
+    #[test]
+    fn test_msk_iam_sets_oauthbearer_only_when_enabled() {
+        let mut cfg = rdkafka::ClientConfig::new();
+        let cluster = ClusterConfig {
+            name: "plain".to_string(),
+            bootstrap_servers: "localhost:9092".to_string(),
+            group_whitelist: vec![],
+            group_blacklist: vec![],
+            topic_whitelist: vec![],
+            topic_blacklist: vec![],
+            consumer_properties: HashMap::new(),
+            labels: HashMap::new(),
+            msk_iam: None,
+        };
+        cluster.apply_auth(&mut cfg, None);
+        assert!(cfg.get("sasl.mechanism").is_none());
+        assert!(cfg.get("security.protocol").is_none());
     }
 
     #[test]

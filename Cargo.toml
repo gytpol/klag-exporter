@@ -32,6 +32,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 tikv-jemallocator = { version = "0.6", optional = true }
 regex = "1"
+
+# AWS MSK IAM authentication (SASL/OAUTHBEARER token signing)
+aws-msk-iam-sasl-signer = "1.0.2"
+aws-types = "1"
 dashmap = "6"
 thiserror = "1"
 anyhow = "1"

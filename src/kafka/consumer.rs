@@ -1,12 +1,13 @@
 use crate::config::ClusterConfig;
 use crate::error::{KlagError, Result};
 use crate::kafka::client::TopicPartition;
+use crate::kafka::msk_iam::MskIamAuth;
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::message::Message;
 use rdkafka::Offset;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing::{debug, instrument, warn};
 
@@ -24,8 +25,9 @@ pub struct TimestampConsumer {
     cluster_name: String,
     fetch_timeout: Duration,
     consumer_counter: AtomicU64,
-    pool: Mutex<Vec<BaseConsumer>>,
+    pool: Mutex<Vec<Arc<BaseConsumer>>>,
     pool_size: usize,
+    msk_iam: Option<Arc<MskIamAuth>>,
 }
 
 impl TimestampConsumer {
@@ -41,6 +43,7 @@ impl TimestampConsumer {
             consumer_counter: AtomicU64::new(0),
             pool: Mutex::new(Vec::with_capacity(pool_size)),
             pool_size,
+            msk_iam: config.msk_iam_auth(),
         };
 
         // Pre-populate the pool
@@ -59,7 +62,7 @@ impl TimestampConsumer {
     }
 
     /// Create a consumer for the pool.
-    fn create_consumer(&self) -> Result<BaseConsumer> {
+    fn create_consumer(&self) -> Result<Arc<BaseConsumer>> {
         let counter = self.consumer_counter.fetch_add(1, Ordering::Relaxed);
 
         let mut client_config = ClientConfig::new();
@@ -82,16 +85,23 @@ impl TimestampConsumer {
             .set("queued.min.messages", "100")
             .set("queued.max.messages.kbytes", "1024")
             .set("topic.metadata.refresh.interval.ms", "-1");
+        self.config
+            .apply_auth(&mut client_config, self.msk_iam.as_ref());
 
         for (key, value) in &self.config.consumer_properties {
             client_config.set(key, value);
         }
 
-        client_config.create().map_err(KlagError::Kafka)
+        let consumer: Arc<BaseConsumer> =
+            Arc::new(client_config.create().map_err(KlagError::Kafka)?);
+        if let Some(auth) = &self.msk_iam {
+            auth.register_consumer(&consumer)?;
+        }
+        Ok(consumer)
     }
 
     /// Take a consumer from the pool, or create a new one if the pool is empty.
-    fn acquire(&self) -> Result<BaseConsumer> {
+    fn acquire(&self) -> Result<Arc<BaseConsumer>> {
         let mut pool = self
             .pool
             .lock()
@@ -100,7 +110,7 @@ impl TimestampConsumer {
     }
 
     /// Return a consumer to the pool. If the pool is full, the consumer is dropped.
-    fn release(&self, consumer: BaseConsumer) {
+    fn release(&self, consumer: Arc<BaseConsumer>) {
         // Unassign before returning to pool to clear any partition state
         let empty = rdkafka::TopicPartitionList::new();
         if let Err(e) = consumer.assign(&empty) {
@@ -131,7 +141,7 @@ impl TimestampConsumer {
 
         // RAII guard ensures consumer is returned to pool even on panic
         struct PoolGuard<'a> {
-            consumer: Option<BaseConsumer>,
+            consumer: Option<Arc<BaseConsumer>>,
             pool: &'a TimestampConsumer,
         }
         impl Drop for PoolGuard<'_> {

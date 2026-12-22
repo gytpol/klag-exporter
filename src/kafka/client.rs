@@ -1,5 +1,6 @@
 use crate::config::{ClusterConfig, PerformanceConfig};
 use crate::error::{KlagError, Result};
+use crate::kafka::msk_iam::MskIamAuth;
 use rdkafka::admin::{AdminClient, AdminOptions, ResourceSpecifier};
 use rdkafka::client::DefaultClientContext;
 use rdkafka::config::ClientConfig;
@@ -68,6 +69,7 @@ pub struct KafkaClient {
     config: ClusterConfig,
     timeout: Duration,
     performance: PerformanceConfig,
+    msk_iam: Option<Arc<MskIamAuth>>,
 }
 
 impl KafkaClient {
@@ -83,24 +85,29 @@ impl KafkaClient {
         performance: PerformanceConfig,
     ) -> Result<Self> {
         let timeout = performance.kafka_timeout;
-        let (admin, consumer) = Self::create_clients(config)?;
+        let msk_iam = config.msk_iam_auth();
+        let (admin, consumer) = Self::create_clients(config, msk_iam.as_ref())?;
 
         Ok(Self {
-            admin: Mutex::new(Arc::new(admin)),
-            consumer: Mutex::new(Arc::new(consumer)),
+            admin: Mutex::new(admin),
+            consumer: Mutex::new(consumer),
             config: config.clone(),
             timeout,
             performance,
+            msk_iam,
         })
     }
 
     /// Create fresh `AdminClient` + `BaseConsumer` pair.
+    /// With MSK IAM enabled, each client gets its token before it is returned.
     fn create_clients(
         config: &ClusterConfig,
-    ) -> Result<(AdminClient<DefaultClientContext>, BaseConsumer)> {
+        msk_iam: Option<&Arc<MskIamAuth>>,
+    ) -> Result<(Arc<AdminClient<DefaultClientContext>>, Arc<BaseConsumer>)> {
         let mut client_config = ClientConfig::new();
         client_config.set("bootstrap.servers", &config.bootstrap_servers);
         client_config.set("client.id", format!("klag-exporter-{}", config.name));
+        config.apply_auth(&mut client_config, msk_iam);
 
         for (key, value) in &config.consumer_properties {
             client_config.set(key, value);
@@ -123,6 +130,13 @@ impl KafkaClient {
             .set("topic.metadata.refresh.interval.ms", "600000")
             .create()
             .map_err(KlagError::Kafka)?;
+
+        let admin = Arc::new(admin);
+        let consumer = Arc::new(consumer);
+        if let Some(auth) = msk_iam {
+            auth.register_admin(&admin)?;
+            auth.register_consumer(&consumer)?;
+        }
 
         Ok((admin, consumer))
     }
@@ -162,16 +176,16 @@ impl KafkaClient {
     /// memory growth on clusters with many topics.
     pub fn recycle(&self) -> Result<()> {
         let rss_before = get_rss_kb();
-        let (new_admin, new_consumer) = Self::create_clients(&self.config)?;
+        let (new_admin, new_consumer) = Self::create_clients(&self.config, self.msk_iam.as_ref())?;
 
         *self
             .admin
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(new_admin);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = new_admin;
         *self
             .consumer
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(new_consumer);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = new_consumer;
 
         let rss_after = get_rss_kb();
         info!(

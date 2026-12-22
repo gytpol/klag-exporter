@@ -677,6 +677,7 @@ mod tests {
             topic_blacklist: vec![],
             consumer_properties: HashMap::new(),
             labels: HashMap::new(),
+            msk_iam: None,
         };
         let filters = cluster.compile_filters().expect("compile filters");
         let performance = PerformanceConfig {

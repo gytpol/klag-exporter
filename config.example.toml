@@ -129,6 +129,13 @@ topic_blacklist = ["^__.*"]  # Exclude internal topics like __consumer_offsets
 # "sasl.username" = "${KAFKA_USER}"
 # "sasl.password" = "${KAFKA_PASSWORD}"
 
+# AWS MSK with IAM access control (port 9098). Signs SASL/OAUTHBEARER tokens
+# with credentials from the default AWS chain (IRSA, Pod Identity, instance
+# profile, env vars) and refreshes them before they expire. Sets
+# security.protocol=SASL_SSL and sasl.mechanism=OAUTHBEARER for you.
+# [clusters.msk_iam]
+# region = "us-east-1"  # optional; defaults to AWS_REGION / AWS_DEFAULT_REGION
+
 # Uncomment for SSL/TLS:
 # "ssl.ca.location" = "/path/to/ca.pem"
 # "ssl.certificate.location" = "/path/to/client.pem"
