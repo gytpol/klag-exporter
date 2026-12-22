@@ -1,0 +1,30 @@
+# Runtime image for a binary built in rust:<ver>-bookworm (same glibc/OpenSSL
+# as Dockerfile.dev's builder). Build context: binaries/<arch>/klag-exporter.
+FROM debian:bookworm-slim
+
+ARG TARGETARCH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libssl3 \
+    libsasl2-2 \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -r -g root klag
+
+WORKDIR /app
+
+COPY binaries/${TARGETARCH}/klag-exporter /app/klag-exporter
+COPY config.example.toml /app/config.example.toml
+RUN chmod +x /app/klag-exporter && chown -R klag:root /app
+
+USER klag
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+ENTRYPOINT ["/app/klag-exporter"]
+CMD ["--config", "/app/config.toml"]

@@ -5,3 +5,4 @@ CLAUDE.md
 .direnv/
 result
 .env.*
+binaries/
