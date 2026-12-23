@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user
-RUN useradd -r -g root klag
+RUN useradd -r -u 10001 -g root klag
 
 WORKDIR /app
 
@@ -30,7 +30,7 @@ COPY config.example.toml /app/config.example.toml
 # Set ownership
 RUN chown -R klag:root /app
 
-USER klag
+USER 10001
 
 # Expose Prometheus metrics port
 EXPOSE 8000

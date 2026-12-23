@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd -r -g root klag
+RUN useradd -r -u 10001 -g root klag
 
 WORKDIR /app
 
@@ -19,7 +19,7 @@ COPY binaries/${TARGETARCH}/klag-exporter /app/klag-exporter
 COPY config.example.toml /app/config.example.toml
 RUN chmod +x /app/klag-exporter && chown -R klag:root /app
 
-USER klag
+USER 10001
 
 EXPOSE 8000
 
